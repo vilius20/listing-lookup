@@ -217,6 +217,29 @@ class SeenTest(unittest.TestCase):
             self.assertEqual(list(json.loads(seen_file.read_text())), ["aruodas:1"])  # refreshed, gone one pruned
 
 
+class SitesOptionTest(unittest.TestCase):
+    def test_only_chosen_sites_and_own_seen_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            default_seen, local_seen = Path(tmp, "seen.json"), Path(tmp, "seen-local.json")
+            fetched = []
+            with mock.patch.object(watch, "SEEN_FILE", default_seen), \
+                    mock.patch.object(watch, "fetch_site", lambda site, urls: fetched.append(site) or ([], [])), \
+                    mock.patch.dict("os.environ", {"DISCORD_WEBHOOK_URL": "https://x"}), \
+                    mock.patch("sys.argv", ["watch.py", "--sites", "alio,skelbiu", "--seen", str(local_seen)]), \
+                    self.assertRaises(SystemExit):
+                watch.main()
+            self.assertEqual(sorted(fetched), ["alio", "skelbiu"])
+            self.assertTrue(local_seen.exists())
+            self.assertFalse(default_seen.exists())
+
+    def test_unknown_site_rejected_before_fetching(self):
+        with mock.patch.object(watch, "fetch_site") as fetch, mock.patch("sys.stderr"), \
+                mock.patch("sys.argv", ["watch.py", "--dry-run", "--sites", "aruodas,skelbu"]), \
+                self.assertRaises(SystemExit):
+            watch.main()
+        fetch.assert_not_called()
+
+
 class PriceDropTest(unittest.TestCase):
     def run_with(self, seen, current_price):
         """Run main() once with one listing online at current_price; return (saved seen.json, Discord payloads)."""

@@ -11,8 +11,11 @@ manto-garage: finds garages for sale near Klaipėda/Kretinga (2+ spots, ≤ €2
 aruodas.lt, alio.lt, domoplius.lt and skelbiu.lt and posts new ones to a Discord webhook.
 
 - Stack: Python 3.12, `requests` + `beautifulsoup4`. All logic in `watch.py`.
-- Runs on GitHub Actions every 20 min (`.github/workflows/watch.yml`); sent listings are
-  remembered in `seen.json`, which the workflow commits back.
+- alio, domoplius and skelbiu return 403 to GitHub's servers, so the work is split:
+  - GitHub Actions checks aruodas every 20 min (`.github/workflows/watch.yml`) and commits `seen.json`.
+  - The user's Windows PC checks the other three every 20 min: Task Scheduler task `garage-watch-local`
+    runs `run-local.cmd`, which uses `seen-local.json` and logs to `watch-local.log` (both gitignored).
+    The webhook comes from the `DISCORD_WEBHOOK_URL` user environment variable.
 - Commands: `python -m unittest test_watch` · `python watch.py --dry-run` (prints matches, posts nothing).
 - Filters and URLs are constants at the top of `watch.py`.
 - Scrape list pages only, keep `DELAY` ≥ the sites' robots.txt Crawl-delay (10 s), and don't

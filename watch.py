@@ -3,7 +3,9 @@
 Usage:
     python watch.py            # post new matches to $DISCORD_WEBHOOK_URL, remember them in seen.json
     python watch.py --dry-run  # only print what would be posted
+    python watch.py --sites alio,skelbiu --seen seen-local.json  # some sites, own memory file
 """
+import argparse
 import json
 import os
 import re
@@ -274,12 +276,20 @@ def notify(webhook, listing, reason, old_price=None):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    dry_run = "--dry-run" in sys.argv
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true", help="only print what would be posted")
+    # GitHub's servers are blocked by some sites, so those run on a home PC with their own --seen file.
+    parser.add_argument("--sites", default=",".join(SOURCES), help="comma-separated, default: all")
+    parser.add_argument("--seen", type=Path, default=SEEN_FILE, help="file remembering sent listings")
+    args = parser.parse_args()
+    dry_run, seen_file, sites = args.dry_run, args.seen, args.sites.split(",")
+    if unknown := set(sites) - set(SOURCES):
+        parser.error(f"unknown site(s): {', '.join(sorted(unknown))}; choose from {', '.join(SOURCES)}")
     webhook = os.environ.get("DISCORD_WEBHOOK_URL")
     if not dry_run and not webhook:
         sys.exit("DISCORD_WEBHOOK_URL is not set")
     try:
-        seen = json.loads(SEEN_FILE.read_text(encoding="utf-8")) if SEEN_FILE.exists() else {}
+        seen = json.loads(seen_file.read_text(encoding="utf-8")) if seen_file.exists() else {}
         if not isinstance(seen, dict):
             raise ValueError("expected an object mapping listing IDs to entries")
         for entry in seen.values():
@@ -290,8 +300,8 @@ def main():
     except ValueError as e:
         sys.exit(f"Invalid seen.json: {e}")
 
-    with ThreadPoolExecutor(len(SOURCES)) as pool:
-        results = list(pool.map(lambda item: fetch_site(*item), SOURCES.items()))
+    with ThreadPoolExecutor(len(sites)) as pool:
+        results = list(pool.map(lambda site: fetch_site(site, SOURCES[site]), sites))
     errors = [e for _, errs in results for e in errs]
 
     new, drops, keys, today = [], {}, set(seen), date.today().isoformat()
@@ -330,12 +340,12 @@ def main():
         if not dry_run:  # save even if Discord failed midway, so sent listings aren't sent twice
             cutoff = (date.today() - timedelta(days=SEEN_DAYS)).isoformat()
             seen = {k: e for k, e in seen.items() if e["date"] >= cutoff}
-            fd, filename = tempfile.mkstemp(dir=SEEN_FILE.parent)
+            fd, filename = tempfile.mkstemp(dir=seen_file.parent)
             os.close(fd)
             pending = Path(filename)
             try:
                 pending.write_text(json.dumps(seen, indent=1, sort_keys=True) + "\n")
-                pending.replace(SEEN_FILE)
+                pending.replace(seen_file)
             finally:
                 pending.unlink(missing_ok=True)
 

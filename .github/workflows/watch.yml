@@ -23,7 +23,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m unittest test_watch
-      - run: python watch.py
+      - run: python watch.py --sites aruodas  # the other sites block GitHub; run-local.cmd covers them
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
       - name: Save sent listings
