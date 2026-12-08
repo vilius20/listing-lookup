@@ -37,6 +37,15 @@ PARKING_RE = re.compile(r"parking|parkavim|stovejimo (viet|aikst)|pozemin")
 # Shown in the alert because one car will be repaired there. Only the title and type are seen, not the full ad.
 FEATURES = {"duobė": re.compile(r"duob"), "elektra": re.compile(r"elektr|380 ?v|trifaz")}
 AREA_RE = re.compile(r"(klaiped|kreting|gargzd)")
+# Ad pages, read only for list-page matches: (facts block, description block).
+# aruodas is absent on purpose: it refuses its ad pages to scripts (403).
+DETAIL_SELECTORS = {
+    "skelbiu": (".details-grid", ".description"),
+    "domoplius": (".property-specifications", "p.whitespace-pre-line"),
+    "alio": (".av2-facts", "#av2-desc"),
+}
+# "Telpa automob.: 2" (skelbiu), "Automobilių skaičius viduje 1" (domoplius), "Automobilių vietų skaičius 1" (alio)
+CARS_RE = re.compile(r"(?:telpa automob\w*|automobiliu (?:vietu )?skaicius(?: viduje)?)\W*(\d+)")
 # skelbiu has no region pages; alio pads thin region pages with ads from other towns.
 AREA_FILTERED_SITES = {"skelbiu", "alio"}
 
@@ -85,6 +94,7 @@ class Listing:
     area: float | None
     location: str = ""
     kind: str = ""  # the site's garage type and features, e.g. "Mūrinis Duobė" or "Požeminis"
+    details: str = ""  # facts and description from the ad page, if it was read
 
     @property
     def key(self):
@@ -219,9 +229,32 @@ def match(listing):
 
 
 def features(listing):
-    """'duobė ✅ · elektra ❔': ✅ = the title or type mentions it, ❔ = not mentioned there."""
-    found = fold(listing.title + " " + listing.kind)
+    """'duobė ✅ · elektra ❔': ✅ = the ad mentions it, ❔ = not mentioned where we could read."""
+    found = fold(f"{listing.title} {listing.kind} {listing.details}")
     return " · ".join(f"{name} {'✅' if rx.search(found) else '❔'}" for name, rx in FEATURES.items())
+
+
+def parse_details(site, html):
+    """Ad page -> (number of cars the seller states, or None; facts + description text)."""
+    facts_selector, desc_selector = DETAIL_SELECTORS[site]
+    page = BeautifulSoup(html, "html.parser")
+    facts, desc = text(page.select_one(facts_selector)), text(page.select_one(desc_selector))
+    if not facts and not desc:
+        raise ValueError("no facts or description found, the ad page layout may have changed")
+    m = CARS_RE.search(fold(facts))
+    return (int(m.group(1)) if m else None), f"{facts} {desc}"
+
+
+def recheck(reason, cars, details):
+    """A list-page match, rechecked against its ad page. None = the seller says only 1 car fits."""
+    if cars and cars >= 2:
+        return f"seller says it fits {cars} cars"
+    two_spots = TWO_SPOT_RE.search(fold(details))
+    if cars == 1 and not two_spots:
+        return None
+    if two_spots and "probably" in reason:
+        return "2+ spots mentioned in the ad"
+    return reason
 
 
 def fetch_site(site, urls):
@@ -296,7 +329,7 @@ def main():
             day = entry.get("date") if isinstance(entry, dict) else None
             if (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day
                     or not isinstance(entry.get("price"), (int, type(None)))):
-                raise ValueError('expected {"date": "YYYY-MM-DD", "price": euros or null} per listing')
+                raise ValueError('expected {"date": "YYYY-MM-DD", "price": euros or null, ...} per listing')
     except ValueError as e:
         sys.exit(f"Invalid seen.json: {e}")
 
@@ -311,7 +344,9 @@ def main():
             if entry:  # still online: keep it from expiring and being sent again
                 entry["date"] = today
                 # Below MIN_PRICE it is likely a parsing slip or a switch to rent, not a real drop.
-                if entry["price"] and listing.price and MIN_PRICE <= listing.price < entry["price"]:
+                if entry.get("skipped"):  # never sent, so no price-drop alerts either
+                    pass
+                elif entry["price"] and listing.price and MIN_PRICE <= listing.price < entry["price"]:
                     drops[listing.key] = (listing, entry["price"])
                 elif entry["price"] and listing.price and listing.price > entry["price"]:
                     entry["price"] = listing.price  # a later drop is measured from the raised price
@@ -320,6 +355,25 @@ def main():
                 new.append((listing, reason))
                 keys.add(listing.key)
     new.sort(key=lambda pair: pair[0].price)
+
+    checked = []
+    for listing, reason in new:
+        if listing.site in DETAIL_SELECTORS:
+            time.sleep(DELAY)
+            try:
+                r = requests.get(listing.url, headers=HEADERS, timeout=30)
+                r.raise_for_status()
+                cars, listing.details = parse_details(listing.site, r.text)
+                reason = recheck(reason, cars, listing.details)
+            except Exception as e:  # still send it on the list-page evidence
+                errors.append(f"{listing.site}: {listing.url}: {e}")
+        if reason:
+            checked.append((listing, reason))
+            continue
+        print(f"  SKIP {listing.price} € | {listing.site} | {listing.title} | seller says it fits 1 car\n    {listing.url}")
+        if not dry_run:  # remember it, so its ad page isn't read again every run
+            seen[listing.key] = {"date": today, "price": listing.price, "skipped": "fits 1 car"}
+    new = checked
 
     print(f"{sum(len(l) for l, _ in results)} listings checked, {len(new)} new matches, {len(drops)} price drops")
     try:

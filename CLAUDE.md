@@ -18,8 +18,10 @@ aruodas.lt, alio.lt, domoplius.lt and skelbiu.lt and posts new ones to a Discord
     The webhook comes from the `DISCORD_WEBHOOK_URL` user environment variable.
 - Commands: `python -m unittest test_watch` · `python watch.py --dry-run` (prints matches, posts nothing).
 - Filters and URLs are constants at the top of `watch.py`.
-- Scrape list pages only, keep `DELAY` ≥ the sites' robots.txt Crawl-delay (10 s), and don't
-  work around blocks (aruodas detail pages return 403 to scripts, so they aren't fetched).
+- Read list pages, plus the ad page of a list-page match on alio, domoplius and skelbiu (seller's car
+  count, description). Keep `DELAY` ≥ the sites' robots.txt Crawl-delay (10 s), and don't work around
+  blocks: aruodas ad pages and GitHub's IPs get 403, so those are not fetched (no headless browsers,
+  proxies or disguised requests).
 
 ## 1. Think before coding
 

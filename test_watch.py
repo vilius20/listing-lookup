@@ -217,6 +217,84 @@ class SeenTest(unittest.TestCase):
             self.assertEqual(list(json.loads(seen_file.read_text())), ["aruodas:1"])  # refreshed, gone one pruned
 
 
+class DetailsTest(unittest.TestCase):
+    def test_parse_skelbiu(self):
+        html = """<div class="details-grid"><div class="details-row">Plotas, m²: 36 m²</div>
+          <div class="details-row">Telpa automob.: 2</div></div>
+          <div class="description">Viename jų įrengta duobė. Garažai apšiltinti, yra elektra.</div>
+          <div class="similar"><div class="description">kitas skelbimas</div></div>"""
+        cars, details = watch.parse_details("skelbiu", html)
+        self.assertEqual(cars, 2)
+        self.assertIn("duobė", details)
+        self.assertNotIn("kitas skelbimas", details)  # only the first description block: the ad's own
+
+    def test_parse_domoplius(self):
+        html = """<div class="property-specifications"><ul><li>Plotas 42</li>
+          <li>Automobilių skaičius viduje 1</li></ul></div>
+          <p class="line-clamp-6 whitespace-pre-line">Garažo plotas – 22 kv. m. Rūsys su duobe – 22 kv. m.</p>"""
+        self.assertEqual(watch.parse_details("domoplius", html)[0], 1)
+
+    def test_parse_alio(self):
+        html = """<section class="av2-facts"><dl class="av2-facts__grid"><div class="av2-fact">Garažo plotas 18 m²</div>
+          <div class="av2-fact">Automobilių vietų skaičius 2</div></dl></section>
+          <div id="av2-desc"><div class="av2-desc__line">Įvestas trifazis elektros įvadas.</div></div>"""
+        cars, details = watch.parse_details("alio", html)
+        self.assertEqual(cars, 2)
+        with_details = Listing("alio", "1", "u", "Garažas", 1, 1, details=details)
+        self.assertEqual(watch.features(with_details), "duobė ❔ · elektra ✅")  # from the description
+
+    def test_no_car_field_is_none(self):
+        self.assertIsNone(watch.parse_details("skelbiu", '<div class="description">Garažas.</div>')[0])
+
+    def test_changed_layout_is_an_error(self):
+        with self.assertRaises(ValueError):
+            watch.parse_details("alio", "<html><body>naujas dizainas</body></html>")
+
+    def test_recheck(self):
+        area_reason = "42 m², probably fits 2 cars, check"
+        self.assertEqual(watch.recheck(area_reason, 2, ""), "seller says it fits 2 cars")
+        self.assertIsNone(watch.recheck(area_reason, 1, "Rūsys su duobe"))  # the Laukininkai garage
+        self.assertEqual(watch.recheck(area_reason, 1, "telpa du automobiliai"), "2+ spots mentioned in the ad")
+        self.assertEqual(watch.recheck(area_reason, None, "dvigubas garažas"), "2+ spots mentioned in the ad")
+        self.assertEqual(watch.recheck(area_reason, None, "tvarkingas"), area_reason)
+        self.assertEqual(watch.recheck("2+ spots mentioned in the ad", None, ""), "2+ spots mentioned in the ad")
+
+    def run_main(self, seen, online, ad_html):
+        with tempfile.TemporaryDirectory() as tmp:
+            seen_file = Path(tmp, "seen.json")
+            seen_file.write_text(json.dumps(seen))
+            with mock.patch.object(watch, "SEEN_FILE", seen_file), \
+                    mock.patch.object(watch, "fetch_site", lambda site, urls: ([online] if site == "alio" else [], [])), \
+                    mock.patch.object(watch.time, "sleep"), \
+                    mock.patch("watch.requests.get") as get, mock.patch("watch.requests.post") as post, \
+                    mock.patch.dict("os.environ", {"DISCORD_WEBHOOK_URL": "https://x"}), \
+                    mock.patch("sys.argv", ["watch.py"]), self.assertRaises(SystemExit):
+                get.return_value.text = ad_html
+                post.return_value.status_code = 204
+                watch.main()
+            return json.loads(seen_file.read_text()), post.call_args_list, get.call_count
+
+    ONE_CAR = '<section class="av2-facts">Automobilių vietų skaičius 1</section><div id="av2-desc">Garažas</div>'
+    BIG = Listing("alio", "7", "https://alio/7", "Garažas", 20_000, 42.0, "Klaipėda")
+
+    def test_one_car_ad_not_sent_and_remembered(self):
+        saved, posts, _ = self.run_main({}, self.BIG, self.ONE_CAR)
+        self.assertEqual(posts, [])
+        self.assertEqual(saved["alio:7"]["skipped"], "fits 1 car")
+
+    def test_remembered_one_car_ad_not_read_again_nor_drop_alerted(self):
+        cheaper = Listing("alio", "7", "https://alio/7", "Garažas", 15_000, 42.0, "Klaipėda")
+        seen = {"alio:7": {"date": "2020-01-01", "price": 20_000, "skipped": "fits 1 car"}}
+        saved, posts, reads = self.run_main(seen, cheaper, self.ONE_CAR)
+        self.assertEqual((posts, reads), ([], 0))
+        self.assertEqual(saved["alio:7"]["price"], 20_000)
+
+    def test_ad_page_error_still_sends(self):
+        saved, posts, _ = self.run_main({}, self.BIG, "<html>naujas dizainas</html>")
+        self.assertEqual(len(posts), 1)
+        self.assertNotIn("skipped", saved["alio:7"])
+
+
 class SitesOptionTest(unittest.TestCase):
     def test_only_chosen_sites_and_own_seen_file(self):
         with tempfile.TemporaryDirectory() as tmp:
